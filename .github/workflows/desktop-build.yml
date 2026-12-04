@@ -136,4 +136,4 @@ jobs:
           name: ${{ steps.identity.outputs.artifact_name }}
           path: release-package/*
           if-no-files-found: error
-          retention-days: 90
+          retention-days: 3

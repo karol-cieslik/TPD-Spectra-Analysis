@@ -1,0 +1,9 @@
+name: Windows GUI regression for 59e1a2c
+on:
+  push:
+    branches: ['validation/windows-gui-59e1a2c']
+permissions:
+  contents: read
+jobs:
+  verify:
+    uses: ./.github/workflows/desktop-build.yml

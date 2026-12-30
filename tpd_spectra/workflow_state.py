@@ -8,7 +8,7 @@ import json
 import numpy as np
 
 from .analysis import load_spectrum
-from .run_session import sha256
+from .run_session import verified_source_digest
 
 METHODS = ("Leading edge", "Redhead", "Polanyi–Wigner")
 STAGES = ("Spectra & Preparation", "Modeling & Order Identification", "Kinetic Analysis")
@@ -50,9 +50,10 @@ class WorkflowProject:
             if item.path == path:
                 return item
         spec = spectrum or load_spectrum(path)
+        digest = verified_source_digest(path, spec)
         for array in (spec.time_min, spec.temperature_c, spec.temperature_clean_c, spec.signal):
             array.setflags(write=False)
-        item = Dataset(uuid4().hex, path, sha256(path), spec)
+        item = Dataset(uuid4().hex, path, digest, spec)
         self.datasets[item.id] = item
         self.select_dataset(item.id)
         return item

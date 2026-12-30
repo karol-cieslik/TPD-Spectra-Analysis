@@ -123,10 +123,12 @@ Requires Python 3.10+ with Tkinter available. Using a virtual environment is rec
 
 ### Command-line analysis
 
+Choose a new or empty output directory for each batch. The CLI refuses to reuse prior results, including incomplete runs. If a source changes after desktop preview, reopen the preview and review the updated data.
+
 ```bash
 tpd-spectra --help
 tpd-spectra path/to/spectrum.csv --output results
-tpd-spectra path/to/spectrum.csv --output results --kinetic-fit --kinetic-order 1
+tpd-spectra path/to/spectrum.csv --output kinetic-results --kinetic-fit --kinetic-order 1
 ```
 
 ## 📦 Inputs and outputs

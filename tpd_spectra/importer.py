@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+import hashlib
+from io import BytesIO
 import re
 import pandas as pd
 
@@ -32,6 +34,7 @@ class SpectrumFilePreview:
     suggested_columns: dict[str, str | None]
     suggested_units: dict[str, str | None]
     legacy_schema: bool
+    source_sha256: str
 
 
 def supported_spectrum_files(folder: str | Path) -> list[Path]:
@@ -111,11 +114,12 @@ def inspect_spectrum_file(path: str | Path) -> SpectrumFilePreview:
     path = Path(path)
     if not path.is_file():
         raise FileNotFoundError(path)
+    raw = path.read_bytes()
     candidates = []
     errors = []
     for rows, delimiter, decimal in _layout_candidates():
         try:
-            frame = pd.read_csv(path, skiprows=rows, sep=delimiter,
+            frame = pd.read_csv(BytesIO(raw), skiprows=rows, sep=delimiter,
                                 decimal=decimal, encoding="utf-8-sig")
             frame.columns = [str(column).strip() for column in frame.columns]
             if len(frame.columns) < 2 or frame.empty:
@@ -142,4 +146,5 @@ def inspect_spectrum_file(path: str | Path) -> SpectrumFilePreview:
         suggested_columns={"time": time_col, "signal": signal_col, "temperature": temp_col},
         suggested_units=_suggest_units(time_col, temp_col, legacy_schema=legacy),
         legacy_schema=legacy,
+        source_sha256=hashlib.sha256(raw).hexdigest(),
     )

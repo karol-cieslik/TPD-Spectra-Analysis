@@ -9,6 +9,8 @@ from __future__ import annotations
 from dataclasses import dataclass, asdict, field
 from pathlib import Path
 from typing import Iterable
+import hashlib
+from io import BytesIO
 import math
 import re
 
@@ -78,12 +80,21 @@ def load_spectrum(path: str | Path, *, skiprows: int = 29,
     Supported time units are ms, s and min; temperatures are degC or K.
     Import reports retain source units and conversions to the internal units.
     """
+    path = Path(path)
+    return parse_spectrum(path, None, skiprows=skiprows, time_column=time_column,
+                          signal_column=signal_column, temperature_column=temperature_column,
+                          delimiter=delimiter, decimal=decimal, time_unit=time_unit,
+                          temperature_unit=temperature_unit)
+
+
+def parse_spectrum(path: Path, raw: bytes | None, *, skiprows, time_column, signal_column,
+                   temperature_column, delimiter, decimal, time_unit, temperature_unit) -> Spectrum:
+    """Parse all layout attempts from the same immutable acquisition bytes."""
     time_factors = {'ms': 1.0, 's': 1000.0, 'min': 60000.0}
     if time_unit not in time_factors or temperature_unit not in {'degC', 'K'}:
         raise ValueError('Supported source units: time ms/s/min; temperature degC/K')
-    path = Path(path)
-    if not path.is_file():
-        raise FileNotFoundError(path)
+    if raw is None:
+        raw = path.read_bytes()
     errors = []
     frame = None
     # Prefer the documented legacy export, then accept ordinary comma/tab CSVs
@@ -96,7 +107,7 @@ def load_spectrum(path: str | Path, *, skiprows: int = 29,
             continue
         seen.add((rows, sep, decimal_mark))
         try:
-            candidate = pd.read_csv(path, skiprows=rows, sep=sep, decimal=decimal_mark)
+            candidate = pd.read_csv(BytesIO(raw), skiprows=rows, sep=sep, decimal=decimal_mark)
             candidate.columns = [str(c).strip() for c in candidate.columns]
             tcol = _numeric_column(candidate, time_column, ('ms', 'Time_ms', 'time_ms', 'Time (ms)', 'Time', 'time'), 'time (ms)')
             scol = _numeric_column(candidate, signal_column, ('DHTA+', 'Signal', 'signal', 'Intensity', 'intensity', 'Signal (a.u.)'), 'signal')
@@ -130,7 +141,7 @@ def load_spectrum(path: str | Path, *, skiprows: int = 29,
                       "original_data_records": len(candidate), "accepted_records": len(parsed),
                       "rejected_records": rejected, "sorted_by_time": sorted_rows,
                       "accepted_original_records": [int(i) + 1 for i in parsed.index],
-                      "duplicate_policy": "keep first original record", "source_sha256": None}
+                      "duplicate_policy": "keep first original record", "source_sha256": hashlib.sha256(raw).hexdigest()}
             break
         except Exception as exc:  # surfaced below as an actionable import error
             errors.append(str(exc))
@@ -359,7 +370,17 @@ def analyze_file(path: str | Path, *, leading_edge_c: tuple[float, float] = (130
                  smoothing_method: str = 'median', heating_region_c: tuple[float, float] = (125.0, 700.0),
                  max_time_min: float | None = 10.0,
                  import_options: dict | None = None) -> dict:
-    spec = load_spectrum(path, **(import_options or {}))
+    return analyze_spectrum(load_spectrum(path, **(import_options or {})),
+                            leading_edge_c=leading_edge_c, redhead_region_c=redhead_region_c,
+                            prefactor_s_inv=prefactor_s_inv, smoothing_window=smoothing_window,
+                            smoothing_method=smoothing_method, heating_region_c=heating_region_c,
+                            max_time_min=max_time_min)
+
+
+def analyze_spectrum(spec: Spectrum, *, leading_edge_c, redhead_region_c, prefactor_s_inv,
+                     smoothing_window, smoothing_method, max_time_min,
+                     heating_region_c=(125.0, 700.0)) -> dict:
+    """Calculate all estimates on the supplied import, without reopening its path."""
     beta, beta_r2, beta_slope = heating_rate(spec.time_min, spec.temperature_clean_c,
         lower_c=heating_region_c[0], upper_c=heating_region_c[1], max_time_min=max_time_min)
     smooth = smooth_signal(spec.signal, smoothing_window, smoothing_method)

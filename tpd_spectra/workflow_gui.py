@@ -308,10 +308,13 @@ class WorkflowApp(ProjectMixin, ResultsMixin, TpdSpectraApp):
         self.result_text.configure(yscrollcommand=notes_scroll.set)
         self.refresh_method()
 
+    def _register_source(self, path, spec):
+        # Validate before inserting a row, inside the shared per-file error handler.
+        return self.project.add_dataset(path, spec).digest
+
     def _load_paths(self, paths, preloaded=None):
         super()._load_paths(paths, preloaded=preloaded)
-        for row in self.spectra.values():
-            dataset = self.project.add_dataset(row["path"], row["spec"])
+        for dataset in self.project.datasets.values():
             # Seed only the actual shipped demo, never an arbitrary imported spectrum.
             try:
                 bundled = resource('examples/synthetic_two_peak_demo.csv').resolve()

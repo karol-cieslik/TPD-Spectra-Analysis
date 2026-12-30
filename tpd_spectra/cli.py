@@ -5,12 +5,13 @@ from pathlib import Path
 import sys
 import json
 import hashlib
+import os
 from datetime import datetime, timezone
 import pandas as pd
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
-from .analysis import analyze_file, load_spectrum, smooth_signal
+from .analysis import analyze_spectrum, parse_spectrum, smooth_signal
 from .importer import SUPPORTED_SPECTRUM_SUFFIXES, supported_spectrum_files
 from .kinetics import fit_polanyi_wigner, fit_two_state_polanyi_wigner
 import numpy as np
@@ -20,12 +21,22 @@ from .ramp import checked_linear_ramp
 import importlib.metadata
 
 
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open('rb') as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
-            digest.update(chunk)
-    return digest.hexdigest()
+def prepare_output(outdir: Path):
+    """Claim a fresh batch directory, allowing only desktop startup metadata."""
+    outdir.mkdir(parents=True, exist_ok=True)
+    expected = {}
+    allowed = set()
+    if os.environ.get("TPD_REVIEWED_OUTPUT") == str(outdir.resolve()):
+        status = json.loads((outdir / "run_status.json").read_text(encoding="utf-8"))
+        if status["state"] != "running":
+            raise ValueError("Desktop run is no longer active.")
+        expected = {item["path"]: item["sha256"] for item in status["inputs"]}
+        allowed = {"run_status.json", "run.log", "import_options.json"}
+    if any(entry.name not in allowed for entry in outdir.iterdir()):
+        raise ValueError("Choose a new or empty output directory. Existing files are never reused.")
+    # Atomic claim even when two CLI processes both observed an empty folder.
+    (outdir / "diagnostics").mkdir(exist_ok=False)
+    return expected
 
 
 CONFIG_KEYS = {
@@ -73,7 +84,7 @@ def main(argv=None) -> int:
 
     parser = argparse.ArgumentParser(description='Batch analysis of TPD/TDS delimited-text spectra')
     parser.add_argument('input', nargs='+', default=['input'], help='one or more CSV/TSV/TXT files or directories (default: input/)')
-    parser.add_argument('--output', default='output', help='output directory (default: output/)')
+    parser.add_argument('--output', default='output', help='new or empty output directory (default: output/)')
     parser.add_argument('--config', help='load analysis parameters from a JSON file')
     parser.add_argument('--preset', choices=('standard', 'broad-peak', 'unsmoothed'), help='named parameter preset; explicit CLI flags override preset/config')
     parser.add_argument('--save-config', help='write effective analysis parameters to this JSON file')
@@ -151,10 +162,6 @@ def main(argv=None) -> int:
         'decimal': args.decimal, 'skiprows': args.skiprows,
         'input_import_options_by_path': import_options_by_path,
     }
-    if args.save_config:
-        save_path = Path(args.save_config)
-        save_path.parent.mkdir(parents=True, exist_ok=True)
-        save_path.write_text(json.dumps(effective_config, indent=2) + '\n', encoding='utf-8')
     sources = [Path(item) for item in args.input]
     files = []
     missing_sources = []
@@ -174,11 +181,19 @@ def main(argv=None) -> int:
         parser.error(f'No CSV, TSV, or TXT files found at {", ".join(str(path) for path in sources)}')
     if len({file.stem.casefold() for file in files}) != len(files):
         parser.error('Input filenames must have distinct names (without extensions) within a batch to avoid output collisions.')
-    outdir = Path(args.output); outdir.mkdir(parents=True, exist_ok=True)
+    outdir = Path(args.output)
+    try:
+        reviewed = prepare_output(outdir)
+    except (OSError, ValueError, KeyError) as exc:
+        parser.error(f'Cannot start batch in {outdir}: {exc}')
+    outputs = []
+    if args.save_config:
+        save_path = Path(args.save_config)
+        save_path.parent.mkdir(parents=True, exist_ok=True)
+        save_path.write_text(json.dumps(effective_config, indent=2) + '\n', encoding='utf-8')
     results, failures, warning_rows, kinetic_rows = [], [], [], []
     input_manifest = []
     diagnostic_dir = outdir / 'diagnostics'
-    diagnostic_dir.mkdir(parents=True, exist_ok=True)
     import_options = {key: getattr(args, key) for key in
                       ('time_column', 'signal_column', 'temperature_column', 'time_unit', 'temperature_unit')}
     import_options.update(skiprows=args.skiprows,
@@ -190,15 +205,21 @@ def main(argv=None) -> int:
             per_file_options = import_options_by_path.get(str(file.resolve()), {})
             file_import_options = {**import_options, **per_file_options}
             print(f'[{file_index}/{len(files)}] Loading and analyzing {file.name}', flush=True)
-            input_manifest.append({'path': str(file.resolve()), 'name': file.name, 'size_bytes': file.stat().st_size, 'sha256': _sha256(file)})
-            result = analyze_file(file, leading_edge_c=tuple(args.leading_edge),
+            raw = file.read_bytes()
+            digest = hashlib.sha256(raw).hexdigest()
+            source = str(file.resolve())
+            input_manifest.append({'path': source, 'name': file.name,
+                                   'size_bytes': len(raw), 'sha256': digest})
+            if reviewed and reviewed.get(source) != digest:
+                raise ValueError("Input changed since review. Review the updated file again.")
+            spec = parse_spectrum(file, raw, **file_import_options)
+            del raw
+            result = analyze_spectrum(spec, leading_edge_c=tuple(args.leading_edge),
                 redhead_region_c=tuple(args.redhead_region), prefactor_s_inv=args.prefactor,
                 smoothing_window=args.window, smoothing_method=args.filter,
-                max_time_min=None if args.max_time_min < 0 else args.max_time_min,
-                import_options=file_import_options)
+                max_time_min=None if args.max_time_min < 0 else args.max_time_min)
             results.append(result)
-            spec = load_spectrum(file, **file_import_options)
-            report = dict(spec.import_report, source_sha256=_sha256(file))
+            report = spec.import_report
             (diagnostic_dir / f'{file.stem}_import.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
             if report['rejected_records'] or report['sorted_by_time'] or spec.points_temperature_corrected:
                 warning_rows.append({'file_name': file.name, 'warnings':
@@ -316,13 +337,16 @@ def main(argv=None) -> int:
     if results:
         df = pd.DataFrame(results)
         df.to_csv(outdir / 'all_desorption_parameters.csv', index=False)
+        outputs.append('all_desorption_parameters.csv')
         ax.set(xlabel='Temperature (°C)', ylabel='Signal (a.u.)', title='TPD/TDS spectra')
         ax.legend(loc='best', fontsize='small')
         fig.tight_layout(); fig.savefig(outdir / 'all_tds_spectra.png', dpi=160)
-        plt.close(fig)
+        outputs.append('all_tds_spectra.png')
+    plt.close(fig)
     if kinetic_rows:
         kinetic_df = pd.DataFrame(kinetic_rows)
         kinetic_df.to_csv(outdir / 'polanyi_wigner_fits.csv', index=False)
+        outputs.append('polanyi_wigner_fits.csv')
     else:
         kinetic_df = pd.DataFrame()
     if results:
@@ -331,14 +355,13 @@ def main(argv=None) -> int:
             # Keep the classical analysis as the primary row and append numerical-fit columns.
             summary = summary.merge(kinetic_df, on='file_name', how='left', suffixes=('', '_kinetic'))
         summary.to_csv(outdir / 'batch_summary.csv', index=False)
+        outputs.append('batch_summary.csv')
     if failures:
         pd.DataFrame(failures).to_csv(outdir / 'analysis_errors.csv', index=False)
-    elif (outdir / 'analysis_errors.csv').exists():
-        (outdir / 'analysis_errors.csv').unlink()
+        outputs.append('analysis_errors.csv')
     if warning_rows:
         pd.DataFrame(warning_rows).to_csv(outdir / 'analysis_warnings.csv', index=False)
-    elif (outdir / 'analysis_warnings.csv').exists():
-        (outdir / 'analysis_warnings.csv').unlink()
+        outputs.append('analysis_warnings.csv')
     manifest = {
         'project_format_version': 1,
         'software': 'tpd-spectra', 'software_version': __version__,
@@ -350,7 +373,7 @@ def main(argv=None) -> int:
         'inputs_processed': input_manifest,
         'successful_files': [r.get('file_name') for r in results],
         'failed_files': failures,
-        'outputs': sorted(p.name for p in outdir.iterdir() if p.is_file() and p.name != 'analysis_project.json'),
+        'outputs': sorted(outputs),
         'notes': [
             'Input SHA-256 hashes support provenance checks; they do not validate instrument calibration.',
             'Scientific validity depends on experiment-specific assumptions and manual review.',

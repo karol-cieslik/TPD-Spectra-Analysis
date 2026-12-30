@@ -11,7 +11,7 @@ import pandas as pd
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
-from .analysis import analyze_spectrum, parse_spectrum, smooth_signal
+from .analysis import DEFAULT_REDHEAD_PREFACTOR, analyze_spectrum, parse_spectrum, smooth_signal
 from .importer import SUPPORTED_SPECTRUM_SUFFIXES, supported_spectrum_files
 from .kinetics import fit_polanyi_wigner, fit_two_state_polanyi_wigner
 import numpy as np
@@ -39,6 +39,7 @@ def prepare_output(outdir: Path):
     return expected
 
 
+CONFIG_VERSION = 1
 CONFIG_KEYS = {
     'leading_edge': 'leading_edge', 'redhead_region': 'redhead_region',
     'prefactor': 'prefactor', 'window': 'window', 'filter': 'filter',
@@ -51,6 +52,7 @@ CONFIG_KEYS = {
     'temperature_column': 'temperature_column', 'time_unit': 'time_unit',
     'temperature_unit': 'temperature_unit', 'delimiter': 'delimiter',
     'decimal': 'decimal', 'skiprows': 'skiprows',
+    'input_import_options_by_path': 'input_import_options_by_path',
 }
 
 
@@ -75,6 +77,9 @@ def main(argv=None) -> int:
             loaded = json.loads(Path(pre_args.config).read_text(encoding='utf-8'))
             if not isinstance(loaded, dict):
                 raise ValueError('configuration root must be a JSON object')
+            # Older beta configurations had no version field.
+            if loaded.pop('config_version', CONFIG_VERSION) != CONFIG_VERSION:
+                raise ValueError('unsupported configuration version')
             unknown = sorted(set(loaded) - set(CONFIG_KEYS))
             if unknown:
                 raise ValueError(f'unknown configuration keys: {", ".join(unknown)}')
@@ -99,7 +104,8 @@ def main(argv=None) -> int:
     parser.add_argument('--skiprows', type=int, default=29, help='metadata rows before the header (default: 29; use 0 for header-first files)')
     parser.add_argument('--leading-edge', nargs=2, type=float, metavar=('LOW_C','HIGH_C'), default=(130.,170.))
     parser.add_argument('--redhead-region', nargs=2, type=float, metavar=('LOW_C','HIGH_C'), default=(230.,400.))
-    parser.add_argument('--prefactor', type=float, default=1e20, help='assumed first-order prefactor in s^-1 (default: 1e20)')
+    parser.add_argument('--prefactor', type=float, default=DEFAULT_REDHEAD_PREFACTOR,
+                        help='assumed first-order prefactor in s^-1 (default: %(default)g)')
     parser.add_argument('--window', type=int, default=10, help='smoothing window in points (default: 10)')
     parser.add_argument('--filter', choices=('median','mean','none'), default='median')
     parser.add_argument('--max-time-min', type=float, default=10.0, help='maximum time for heating-rate fit; use --max-time-min -1 to disable')
@@ -119,15 +125,21 @@ def main(argv=None) -> int:
                         help='maximum measured/reconstructed ramp mismatch in K (default 2; engineering screen, not calibration)')
     parser.set_defaults(**config_defaults)
     args = parser.parse_args(argv)
-    import_options_by_path = {}
+    import_options_by_path = config_defaults.get('input_import_options_by_path', {})
     if args.import_options_file:
         try:
             import_options_by_path = json.loads(Path(args.import_options_file).read_text(encoding='utf-8'))
-            if not isinstance(import_options_by_path, dict) or any(not isinstance(value, dict)
-                                                                    for value in import_options_by_path.values()):
-                raise ValueError('root and per-file entries must be JSON objects')
         except (OSError, json.JSONDecodeError, ValueError) as exc:
             parser.error(f'Invalid --import-options-file: {exc}')
+    if not isinstance(import_options_by_path, dict) or any(
+            not isinstance(value, dict) for value in import_options_by_path.values()):
+        parser.error('Invalid import mapping: root and per-file entries must be JSON objects')
+    allowed_options = {'time_column', 'signal_column', 'temperature_column', 'time_unit',
+                       'temperature_unit', 'delimiter', 'decimal', 'skiprows'}
+    for source_path, options in import_options_by_path.items():
+        unknown = set(options) - allowed_options
+        if unknown:
+            parser.error(f'Unknown import options for {source_path}: {sorted(unknown)}')
     # Validate key numeric settings early, before touching the input files.
     if not all(np.isfinite(value) for value in [*args.leading_edge, *args.redhead_region,
             args.prefactor, args.kinetic_initial_energy, args.kinetic_initial_prefactor, args.max_time_min,
@@ -148,6 +160,7 @@ def main(argv=None) -> int:
     if args.leading_edge[0] >= args.leading_edge[1] or args.redhead_region[0] >= args.redhead_region[1]:
         parser.error('analysis intervals must have lower bound < upper bound')
     effective_config = {
+        "config_version": CONFIG_VERSION,
         'leading_edge': list(args.leading_edge), 'redhead_region': list(args.redhead_region),
         'prefactor': args.prefactor, 'window': args.window, 'filter': args.filter,
         'max_time_min': args.max_time_min, 'kinetic_fit': args.kinetic_fit,
@@ -306,7 +319,11 @@ def main(argv=None) -> int:
             dax.plot(spec.temperature_clean_c, sig, linewidth=1.2, label='Smoothed signal')
             dax.axvspan(*tuple(args.leading_edge), alpha=0.12, label='Leading-edge interval')
             dax.axvspan(*tuple(args.redhead_region), alpha=0.10, label='Redhead search interval')
-            dax.axvline(result['second_peak_temperature_C'], linestyle='--', linewidth=1, label='Selected maximum')
+            if not result['redhead_error']:
+                dax.axvline(result['second_peak_temperature_C'], linestyle='--', linewidth=1,
+                            label='Selected maximum')
+            else:
+                dax.text(.02, .94, 'Redhead withheld. Check the ramp.', transform=dax.transAxes)
             dax.set(xlabel='Temperature (°C)', ylabel='Signal (a.u.)', title=f"{file.name}: signal and selected intervals")
             dax.legend(fontsize='small', loc='best')
             temp = spec.temperature_clean_c
@@ -327,8 +344,10 @@ def main(argv=None) -> int:
             if result['diagnostic_warnings']:
                 warning_rows.append({'file_name': file.name, 'warnings': result['diagnostic_warnings']})
             lead = f"{result['leading_edge_energy_eV']:.4f} eV" if pd.notna(result['leading_edge_energy_eV']) else 'not fitted'
+            estimate = ('withheld' if result['redhead_error'] else
+                        f"{result['redhead_energy_eV']:.4f} eV")
             print(f"OK  {file.name}: E_leading={lead}; "
-                  f"E_Redhead={result['redhead_energy_eV']:.4f} eV; beta={result['heating_rate_K_s']:.5g} K/s")
+                  f"E_Redhead={estimate}; beta={result['heating_rate_K_s']:.5g} K/s")
             if result['leading_edge_error']:
                 print(f"WARN {file.name}: leading-edge fit unavailable: {result['leading_edge_error']}", file=sys.stderr)
         except Exception as exc:

@@ -84,6 +84,12 @@ def export_report(project,run_ids,directory):
             energy=values.get('energy_ev',values.get('activation_energy_eV'))
             if energy is not None:
                 fig.text(.13,.075,f'Energy estimate: {energy:.6g} eV | Method: {snap["method"]}',fontsize=10,color='#15304b')
+            if snap['method'] == 'Redhead' and 'energy_change_per_decade_ev' in values:
+                fig.text(.13,.050,
+                         f"Assumed ν = {values['assumed_prefactor_s_inv']:.4g} s⁻¹    "
+                         f"β = {values['beta_k_s']:.4g} K/s    "
+                         f"ΔE = {values['energy_change_per_decade_ev']:.4g} eV per decade of ν",
+                         fontsize=9, color='#15304b')
             pages.page(fig,title+' - '+snap['method']+' ('+run['status']+')')
             for extension in ('png','svg'):
                 fig.savefig(directory/f'run-{index:03d}.{extension}',dpi=160)

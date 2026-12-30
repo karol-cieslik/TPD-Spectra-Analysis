@@ -1,3 +1,16 @@
+## Unreleased — import integrity and scientific checks
+
+- Bind imported values, diagnostic tables and checksums to the parsed input.
+  Reject changed previews and protect earlier results with fresh output folders.
+- Use the same first-order Redhead prefactor default (10¹³ s⁻¹) across interfaces.
+  Review older batch results that used 10²⁰ s⁻¹. Retain explicit user settings.
+- Check time and temperature over each Redhead interval. Withhold estimates
+  on unsuitable ramps and show the reason. Include sensitivity in workflow exports.
+- Preserve decimal-comma values alongside rejected rows and require distinct
+  channels. Preserve valid temperatures above 800 °C and reject invalid endpoints.
+- Replay saved CLI profiles including per-file mappings and support earlier
+  unversioned configurations.
+
 ## 0.11.0b8 — unified multiple-peak fitting and kinetic cross-checks (research beta)
 
 - Consolidate the two separate multi-peak buttons into **Fit Multiple Peaks…**,

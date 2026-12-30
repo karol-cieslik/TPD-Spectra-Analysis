@@ -18,7 +18,7 @@ from matplotlib.figure import Figure
 from matplotlib.widgets import SpanSelector
 
 from . import __version__
-from .analysis import load_spectrum, smooth_signal
+from .analysis import DEFAULT_REDHEAD_PREFACTOR, load_spectrum, smooth_signal
 from .gui_ranges import validate_temperature_window, window_from_drag
 from .identity import about_text, REPOSITORY, CONTACT_EMAIL
 from .feedback import DiagnosticLog
@@ -222,7 +222,7 @@ class TpdSpectraApp:
         self.peak_low = tk.DoubleVar(value=230)
         self.peak_high = tk.DoubleVar(value=400)
         self.window = tk.IntVar(value=10)
-        self.prefactor = tk.StringVar(value="1e20")
+        self.prefactor = tk.StringVar(value=f"{DEFAULT_REDHEAD_PREFACTOR:g}")
         self.max_time = tk.StringVar(value="10")
         self.kinetic_energy = tk.StringVar(value="1.0")
         self.kinetic_prefactor = tk.StringVar(value="1e13")

@@ -19,6 +19,10 @@ import pandas as pd
 from scipy.constants import Boltzmann, elementary_charge
 from scipy.stats import t as student_t
 
+from .importer import numeric_channel
+from .ramp import checked_linear_ramp
+
+DEFAULT_REDHEAD_PREFACTOR = 1e13
 K_B_EV = Boltzmann / elementary_charge
 
 
@@ -100,7 +104,7 @@ def parse_spectrum(path: Path, raw: bytes | None, *, skiprows, time_column, sign
     # Prefer the documented legacy export, then accept ordinary comma/tab CSVs
     # with either decimal style and a conventional header row.
     layouts = [(skiprows, delimiter, decimal), (skiprows, delimiter, '.'), (0, delimiter, decimal),
-               (0, ',', '.'), (0, '\t', '.'), (0, ';', '.')]
+               (0, ',', '.'), (0, '\t', decimal), (0, '\t', '.'), (0, ';', '.')]
     seen = set()
     for rows, sep, decimal_mark in layouts:
         if (rows, sep, decimal_mark) in seen:
@@ -113,10 +117,12 @@ def parse_spectrum(path: Path, raw: bytes | None, *, skiprows, time_column, sign
             scol = _numeric_column(candidate, signal_column, ('DHTA+', 'Signal', 'signal', 'Intensity', 'intensity', 'Signal (a.u.)'), 'signal')
             tempcol = _numeric_column(candidate, temperature_column, ('Temperatura', 'Temperature', 'temperature', 'Temp', 'temp',
                                                                       'Temperature (°C)', 'Temperature_C', 'Temp_C'), 'temperature')
+            if len({tcol, scol, tempcol}) != 3 or not candidate.columns.is_unique:
+                raise ValueError('Choose three distinct time, signal and temperature columns with unique names.')
             parsed = pd.DataFrame({
-                'time_ms': pd.to_numeric(candidate[tcol], errors='coerce') * time_factors[time_unit],
-                'signal': pd.to_numeric(candidate[scol], errors='coerce'),
-                'temperature_c': pd.to_numeric(candidate[tempcol], errors='coerce') - (273.15 if temperature_unit == 'K' else 0.0),
+                'time_ms': numeric_channel(candidate[tcol], decimal_mark) * time_factors[time_unit],
+                'signal': numeric_channel(candidate[scol], decimal_mark),
+                'temperature_c': numeric_channel(candidate[tempcol], decimal_mark) - (273.15 if temperature_unit == 'K' else 0.0),
             }).replace([np.inf, -np.inf], np.nan)
             invalid = parsed.isna().any(axis=1)
             rejected = [{"data_record": int(i) + 1, "reason": "missing, nonnumeric or nonfinite required channel"}
@@ -158,15 +164,15 @@ def parse_spectrum(path: Path, raw: bytes | None, *, skiprows, time_column, sign
 
 
 def clean_temperature(temperature_c: Iterable[float], *, upward_jump_c: float = 1.5,
-                      downward_jump_c: float = 0.5, max_temperature_c: float = 800.0,
+                      downward_jump_c: float = 0.5, max_temperature_c: float | None = None,
                       time: Iterable[float] | None = None) -> np.ndarray:
     """Interpolate isolated spikes and invalid temperatures on the time grid.
 
     A large step alone is not evidence of a sensor error: a sparsely sampled
     heating ramp can legitimately exceed the legacy per-sample thresholds.
     Interior spikes must both depart from and return to the neighboring trend.
-    Endpoints are only rejected if nonfinite or outside the physical bounds;
-    there is insufficient evidence to classify an endpoint jump as a spike.
+    No universal instrument ceiling is assumed. An explicit upper limit
+    rejects the trace. Invalid endpoints cannot be interpolated safely.
     This screening heuristic is not a calibration or a nonlinear-ramp model.
     """
     temp = np.asarray(temperature_c, dtype=float).copy()
@@ -174,12 +180,17 @@ def clean_temperature(temperature_c: Iterable[float], *, upward_jump_c: float = 
         raise ValueError('temperature must be a one-dimensional array with at least two values')
     if not (np.isfinite(upward_jump_c) and upward_jump_c > 0
             and np.isfinite(downward_jump_c) and downward_jump_c > 0
-            and np.isfinite(max_temperature_c) and max_temperature_c > -273.15):
+            and (max_temperature_c is None or
+                 (np.isfinite(max_temperature_c) and max_temperature_c > -273.15))):
         raise ValueError('temperature thresholds must be finite and physically valid')
     axis = np.arange(temp.size, dtype=float) if time is None else np.asarray(time, dtype=float)
     if axis.shape != temp.shape or not np.all(np.isfinite(axis)) or np.any(np.diff(axis) <= 0):
         raise ValueError('time must match temperature and be finite and strictly increasing')
-    bad = ~np.isfinite(temp) | (temp <= -273.15) | (temp > max_temperature_c)
+    if max_temperature_c is not None and np.any(temp > max_temperature_c):
+        raise ValueError(f'Temperature exceeds the configured limit of {max_temperature_c:g} °C; check units.')
+    bad = ~np.isfinite(temp) | (temp <= -273.15)
+    if bad[0] or bad[-1]:
+        raise ValueError('Invalid temperature endpoint (expected °C above absolute zero); cannot extrapolate.')
     incoming, outgoing = np.diff(temp)[:-1], np.diff(temp)[1:]
     neighbors_valid = ~(bad[:-2] | bad[1:-1] | bad[2:])
     # Require a reversal, not merely a large positive ramp increment.
@@ -341,7 +352,7 @@ def redhead_energy(t_peak_c: float, prefactor_s_inv: float, beta_k_s: float,
     """Return Redhead apparent energy in eV using peak temperature in kelvin.
 
     Uses E = k_B*T_p*[ln(nu*T_p/beta) - 3.64] for first-order desorption.
-    `prefactor_s_inv` and `beta_k_s` must both use inverse seconds.
+    Prefactor is in inverse seconds and heating rate is in K/s.
     """
     if peak_order != 1:
         raise ValueError('This Redhead implementation is for first-order desorption only')
@@ -358,6 +369,21 @@ def redhead_energy(t_peak_c: float, prefactor_s_inv: float, beta_k_s: float,
     return float(K_B_EV * t_k * (math.log(log_arg) - redhead_constant))
 
 
+def check_redhead_ramp(spec, bounds, beta_k_s):
+    """Screen the selected interval in acquisition order, before peak selection."""
+    t = spec.temperature_clean_c
+    idx = np.flatnonzero((t >= bounds[0]) & (t <= bounds[1]))
+    if (len(idx) < 3 or np.any(np.diff(idx) != 1)
+            or np.any(np.diff(t[idx]) <= 0)):
+        raise ValueError('Redhead requires one continuous, strictly increasing heating segment '
+                         'with at least three points. Inspect re-entry, cooling, holds and rounding.')
+    try:
+        checked_linear_ramp(spec.time_min[idx], t[idx], beta_k_s)
+    except ValueError as exc:
+        raise ValueError('Redhead requires a linear heating segment. Check the heating rate, '
+                         'timestamps and sample temperature (2 K maximum mismatch).') from exc
+
+
 def short_label(filename: str) -> str:
     """Use the historical 6CC label when available; otherwise use the stem."""
     match = re.search(r'6CC_(.*?)_2xPID', filename)
@@ -366,7 +392,7 @@ def short_label(filename: str) -> str:
 
 def analyze_file(path: str | Path, *, leading_edge_c: tuple[float, float] = (130.0, 170.0),
                  redhead_region_c: tuple[float, float] = (230.0, 400.0),
-                 prefactor_s_inv: float = 1e20, smoothing_window: int = 10,
+                 prefactor_s_inv: float = DEFAULT_REDHEAD_PREFACTOR, smoothing_window: int = 10,
                  smoothing_method: str = 'median', heating_region_c: tuple[float, float] = (125.0, 700.0),
                  max_time_min: float | None = 10.0,
                  import_options: dict | None = None) -> dict:
@@ -397,11 +423,19 @@ def analyze_spectrum(spec: Spectrum, *, leading_edge_c, redhead_region_c, prefac
         raise ValueError(f'{spec.source}: no data in Redhead peak-search interval {redhead_region_c}')
     peak_index = np.flatnonzero(mask)[np.argmax(smooth[mask])]
     peak_temp_c = float(spec.temperature_clean_c[peak_index])
-    energy1 = redhead_energy(peak_temp_c, prefactor_s_inv, beta)
-    energy_nu_low = redhead_energy(peak_temp_c, prefactor_s_inv / 10.0, beta)
-    energy_nu_high = redhead_energy(peak_temp_c, prefactor_s_inv * 10.0, beta)
-    quality = spectrum_quality_diagnostics(spec.signal, spec.temperature_clean_c, spec.points_temperature_corrected)
     warnings = []
+    redhead_error = ''
+    try:
+        check_redhead_ramp(spec, redhead_region_c, beta)
+    except ValueError as exc:
+        redhead_error = str(exc)
+        warnings.append('Redhead estimate withheld. ' + redhead_error)
+        peak_temp_c = energy1 = energy_nu_low = energy_nu_high = float('nan')
+    else:
+        energy1 = redhead_energy(peak_temp_c, prefactor_s_inv, beta)
+        energy_nu_low = redhead_energy(peak_temp_c, prefactor_s_inv / 10.0, beta)
+        energy_nu_high = redhead_energy(peak_temp_c, prefactor_s_inv * 10.0, beta)
+    quality = spectrum_quality_diagnostics(spec.signal, spec.temperature_clean_c, spec.points_temperature_corrected)
     if beta_r2 < 0.98:
         warnings.append("Heating-rate regression R² is below 0.98; inspect the selected ramp interval.")
     if spec.points_temperature_corrected / max(1, spec.signal.size) > 0.02:
@@ -436,6 +470,7 @@ def analyze_spectrum(spec: Spectrum, *, leading_edge_c, redhead_region_c, prefac
         'leading_edge_energy_CI95_upper_eV_regression_only': fit0.energy_ci95_upper_ev if fit0 else float('nan'),
         'redhead_region_lower_C': redhead_region_c[0], 'redhead_region_upper_C': redhead_region_c[1],
         'second_peak_temperature_C': peak_temp_c, 'redhead_energy_eV': energy1,
+        'redhead_error': redhead_error,
         'redhead_prefactor_assumed_s_inv': prefactor_s_inv,
         'redhead_energy_prefactor_0.1x_eV': energy_nu_low,
         'redhead_energy_prefactor_10x_eV': energy_nu_high,

@@ -131,6 +131,19 @@ tpd-spectra path/to/spectrum.csv --output results
 tpd-spectra path/to/spectrum.csv --output kinetic-results --kinetic-fit --kinetic-order 1
 ```
 
+Use `--save-config settings.json` to record the effective settings and
+`--config settings.json` to replay them into a fresh output directory.
+Version 1 and earlier unversioned configurations are accepted. Per-file
+channel and unit mappings use resolved input paths and override general
+import settings for matching files. `--import-options-file` replaces
+the saved mapping. Review or replace it when moving data to a new path.
+
+**Redhead estimates.** New analyses assume 10¹³ s⁻¹ across interfaces.
+Check the prefactor before comparing with previous batch runs, which
+defaulted to 10²⁰ s⁻¹. Explicit saved values are retained. See the
+[scientific manual](docs/USER_AND_SCIENTIFIC_MANUAL.md) for the ramp
+checks, withheld results and sensitivity to the prefactor.
+
 ## 📦 Inputs and outputs
 
 Legacy CSV columns include `ms` (elapsed time in milliseconds), `DHTA+` (detector signal), and `Temperatura` (temperature in °C). Other common channel names are recognized. Import preview exposes the detected separator, decimal mark, channel mapping and row counts; verify source units before analysis. The CLI offers the same explicit mapping and unit options.

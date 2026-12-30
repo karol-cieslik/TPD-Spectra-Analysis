@@ -7,7 +7,7 @@ import hashlib
 import json
 import numpy as np
 
-from .analysis import load_spectrum
+from .analysis import DEFAULT_REDHEAD_PREFACTOR, load_spectrum
 from .run_session import verified_source_digest
 
 METHODS = ("Leading edge", "Redhead", "Polanyi–Wigner")
@@ -165,7 +165,7 @@ class WorkflowProject:
         if key not in self.settings:
             _, region = self.context()
             self.settings[key] = {"lower": region.lower, "upper": region.upper, "beta": 1.0,
-                                  "prefactor": 1e13, "energy": 1.0, "order": 1.0,
+                                  "prefactor": DEFAULT_REDHEAD_PREFACTOR if method == "Redhead" else 1e13, "energy": 1.0, "order": 1.0,
                                   "free_order": False, "fit_baseline": True, "max_nfev": 300}
         return self.settings[key]
 
@@ -175,6 +175,8 @@ class WorkflowProject:
                          "source_sha256": dataset.digest, "peak": region.label,
                          "region": [region.lower, region.upper], "processing": dataset.processing,
                          "method": method, "settings": settings or self.method_settings(method)})
+        if method == 'Redhead':
+            snapshot['redhead_engine_revision'] = 'checked-ramp-v1'
         try:
             if method == 'Polanyi–Wigner' and float(snapshot['settings']['order']) == 0 and not snapshot['settings']['free_order']:
                 snapshot['kinetic_engine_revision'] = 'zero-order-profile-v1'

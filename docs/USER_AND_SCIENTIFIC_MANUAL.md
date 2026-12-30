@@ -71,6 +71,10 @@ The original instrument exports contain a 29-row metadata block and typically us
 
 The importer also recognizes common headers such as `Time`, `Signal`, and `Temperature`. The **Import preview** shows detected columns, separator, decimal mark, skipped metadata rows, and the first data rows. Confirm or change the time, signal, and temperature column mapping. Units explicitly named in headers may be suggested; generic headers require you to choose source time units (`ms`, `s`, or `min`) and temperature units (`degC` or `K`). A suggestion is not instrument metadata: verify units against the instrument export before continuing.
 
+Use three distinct columns for time, temperature and signal. Confirm the
+decimal mark in the preview. Decimal commas are converted per value so
+an unrelated invalid token does not discard the other valid readings.
+
 The preview reports total, accepted, and rejected rows, any time sorting, and temperature points adjusted by the cleaning heuristic. Rejected rows are excluded and their row numbers/reasons remain in the import report. Correct the mapping or units in the preview and inspect the sample rows before adding the data to the workspace. The source file is never rewritten.
 
 Before import, preserve the raw file, document detector channel and background correction, and verify whether the temperature represents the sample rather than a heater setpoint. Prefer one measurement per file with monotonically increasing nominal ramp temperature. Files with damaged columns or insufficient usable points may be rejected.
@@ -93,9 +97,11 @@ Temperature cleaning is a screening heuristic, not calibration. It retains
 steady ramps even when adjacent samples differ by more than 1.5 °C. Interior
 spikes must show an upward/downward reversal exceeding the 1.5/0.5 °C thresholds;
 the stronger excursion is corrected while its recovery neighbor is retained.
-Nonfinite temperatures, values at or below absolute zero, and values above
-800 °C are invalid. Corrections interpolate on elapsed time; invalid endpoints
-use the nearest valid value. Fewer than two valid anchors cause an error.
+There is no assumed upper instrument limit. A steady ramp above 800 °C
+retains its measured high-temperature tail. Check the sensor range and
+source units independently. The Python cleaner rejects values above an
+explicit max_temperature_c. It interpolates interior corrections on elapsed
+time and rejects invalid endpoints instead of extrapolating them.
 Finite endpoint jumps, sustained steps, and genuine ramp changes remain for
 user review. Inspect the raw/cleaned temperatures and correction fraction;
 these rules cannot identify every sensor fault or distinguish all real reversals.
@@ -142,6 +148,25 @@ where `S` is signal (assumed proportional to desorption rate), `k_B` is Boltzman
 The software calculates conventional ordinary least-squares residual statistics and a slope-based 95% confidence interval transformed into energy units. **This interval reflects regression scatter only** and excludes uncertainty in baseline, heating-rate calibration, temperature, choice of window, correlated errors and kinetic model.
 
 ### 6.3 First-order Redhead-style estimate
+
+New analyses in the desktop workflow, classic GUI, CLI and Python API
+assume 10¹³ s⁻¹ unless overridden. Older batch defaults used 10²⁰ s⁻¹.
+Explicit settings in saved profiles are retained. For a historical comparison,
+check the recorded prefactor and repeat the original choice deliberately.
+A tenfold increase changes the estimate by kB Tp ln(10). This sensitivity
+does not measure statistical uncertainty.
+
+Choose a single continuous heating segment. The selected cleaned samples
+must be strictly increasing with at least three readings. A repeated
+temperature can arise from rounding or a hold. Check the original time
+series before narrowing the interval. Any re-entry into the selected window,
+cooling within it or mismatch above 2 K from the first selected temperature
+plus β times elapsed seconds blocks the estimate. The desktop uses the
+entered rate and the batch calculation uses its fitted rate. The 2 K screen
+is a heuristic. Passing it does not establish sample calibration or reaction
+order. A rejected batch estimate leaves energy and sensitivity fields empty
+with an explanation in redhead_error. Independently computed quantities
+remain available. Recompute older previews under these checks.
 
 With `T_p` the peak temperature in kelvin, prefactor `nu` in s⁻¹, and `beta` in K s⁻¹:
 

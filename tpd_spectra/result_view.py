@@ -10,6 +10,7 @@ import math
 
 
 LABELS = {
+    'energy_change_per_decade_ev': 'Energy change for a tenfold prefactor increase',
     'energy_ev': 'Apparent / estimated energy',
     'activation_energy_eV': 'Activation energy',
     'prefactor_s_inv': 'Arrhenius prefactor',
@@ -44,6 +45,7 @@ LABELS = {
 }
 
 UNITS = {
+    'energy_change_per_decade_ev': 'eV',
     'energy_ev': 'eV', 'activation_energy_eV': 'eV',
     'energy_ci95_lower_ev': 'eV', 'energy_ci95_upper_ev': 'eV',
     'prefactor_s_inv': 's⁻¹', 'assumed_prefactor_s_inv': 's⁻¹',

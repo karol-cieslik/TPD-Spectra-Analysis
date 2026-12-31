@@ -1,4 +1,4 @@
-## Unreleased — import integrity and scientific checks
+## 0.11.0b9 — import integrity and scientific checks
 
 - Bind imported values, diagnostic tables and checksums to the parsed input.
   Reject changed previews and protect earlier results with fresh output folders.

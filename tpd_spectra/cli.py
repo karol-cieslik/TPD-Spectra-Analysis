@@ -5,12 +5,13 @@ from pathlib import Path
 import sys
 import json
 import hashlib
+import os
 from datetime import datetime, timezone
 import pandas as pd
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
-from .analysis import analyze_file, load_spectrum, smooth_signal
+from .analysis import DEFAULT_REDHEAD_PREFACTOR, analyze_spectrum, parse_spectrum, smooth_signal
 from .importer import SUPPORTED_SPECTRUM_SUFFIXES, supported_spectrum_files
 from .kinetics import fit_polanyi_wigner, fit_two_state_polanyi_wigner
 import numpy as np
@@ -20,14 +21,25 @@ from .ramp import checked_linear_ramp
 import importlib.metadata
 
 
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open('rb') as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
-            digest.update(chunk)
-    return digest.hexdigest()
+def prepare_output(outdir: Path):
+    """Claim a fresh batch directory, allowing only desktop startup metadata."""
+    outdir.mkdir(parents=True, exist_ok=True)
+    expected = {}
+    allowed = set()
+    if os.environ.get("TPD_REVIEWED_OUTPUT") == str(outdir.resolve()):
+        status = json.loads((outdir / "run_status.json").read_text(encoding="utf-8"))
+        if status["state"] != "running":
+            raise ValueError("Desktop run is no longer active.")
+        expected = {item["path"]: item["sha256"] for item in status["inputs"]}
+        allowed = {"run_status.json", "run.log", "import_options.json"}
+    if any(entry.name not in allowed for entry in outdir.iterdir()):
+        raise ValueError("Choose a new or empty output directory. Existing files are never reused.")
+    # Atomic claim even when two CLI processes both observed an empty folder.
+    (outdir / "diagnostics").mkdir(exist_ok=False)
+    return expected
 
 
+CONFIG_VERSION = 1
 CONFIG_KEYS = {
     'leading_edge': 'leading_edge', 'redhead_region': 'redhead_region',
     'prefactor': 'prefactor', 'window': 'window', 'filter': 'filter',
@@ -40,6 +52,7 @@ CONFIG_KEYS = {
     'temperature_column': 'temperature_column', 'time_unit': 'time_unit',
     'temperature_unit': 'temperature_unit', 'delimiter': 'delimiter',
     'decimal': 'decimal', 'skiprows': 'skiprows',
+    'input_import_options_by_path': 'input_import_options_by_path',
 }
 
 
@@ -64,6 +77,9 @@ def main(argv=None) -> int:
             loaded = json.loads(Path(pre_args.config).read_text(encoding='utf-8'))
             if not isinstance(loaded, dict):
                 raise ValueError('configuration root must be a JSON object')
+            # Older beta configurations had no version field.
+            if loaded.pop('config_version', CONFIG_VERSION) != CONFIG_VERSION:
+                raise ValueError('unsupported configuration version')
             unknown = sorted(set(loaded) - set(CONFIG_KEYS))
             if unknown:
                 raise ValueError(f'unknown configuration keys: {", ".join(unknown)}')
@@ -73,7 +89,7 @@ def main(argv=None) -> int:
 
     parser = argparse.ArgumentParser(description='Batch analysis of TPD/TDS delimited-text spectra')
     parser.add_argument('input', nargs='+', default=['input'], help='one or more CSV/TSV/TXT files or directories (default: input/)')
-    parser.add_argument('--output', default='output', help='output directory (default: output/)')
+    parser.add_argument('--output', default='output', help='new or empty output directory (default: output/)')
     parser.add_argument('--config', help='load analysis parameters from a JSON file')
     parser.add_argument('--preset', choices=('standard', 'broad-peak', 'unsmoothed'), help='named parameter preset; explicit CLI flags override preset/config')
     parser.add_argument('--save-config', help='write effective analysis parameters to this JSON file')
@@ -88,7 +104,8 @@ def main(argv=None) -> int:
     parser.add_argument('--skiprows', type=int, default=29, help='metadata rows before the header (default: 29; use 0 for header-first files)')
     parser.add_argument('--leading-edge', nargs=2, type=float, metavar=('LOW_C','HIGH_C'), default=(130.,170.))
     parser.add_argument('--redhead-region', nargs=2, type=float, metavar=('LOW_C','HIGH_C'), default=(230.,400.))
-    parser.add_argument('--prefactor', type=float, default=1e20, help='assumed first-order prefactor in s^-1 (default: 1e20)')
+    parser.add_argument('--prefactor', type=float, default=DEFAULT_REDHEAD_PREFACTOR,
+                        help='assumed first-order prefactor in s^-1 (default: %(default)g)')
     parser.add_argument('--window', type=int, default=10, help='smoothing window in points (default: 10)')
     parser.add_argument('--filter', choices=('median','mean','none'), default='median')
     parser.add_argument('--max-time-min', type=float, default=10.0, help='maximum time for heating-rate fit; use --max-time-min -1 to disable')
@@ -108,15 +125,21 @@ def main(argv=None) -> int:
                         help='maximum measured/reconstructed ramp mismatch in K (default 2; engineering screen, not calibration)')
     parser.set_defaults(**config_defaults)
     args = parser.parse_args(argv)
-    import_options_by_path = {}
+    import_options_by_path = config_defaults.get('input_import_options_by_path', {})
     if args.import_options_file:
         try:
             import_options_by_path = json.loads(Path(args.import_options_file).read_text(encoding='utf-8'))
-            if not isinstance(import_options_by_path, dict) or any(not isinstance(value, dict)
-                                                                    for value in import_options_by_path.values()):
-                raise ValueError('root and per-file entries must be JSON objects')
         except (OSError, json.JSONDecodeError, ValueError) as exc:
             parser.error(f'Invalid --import-options-file: {exc}')
+    if not isinstance(import_options_by_path, dict) or any(
+            not isinstance(value, dict) for value in import_options_by_path.values()):
+        parser.error('Invalid import mapping: root and per-file entries must be JSON objects')
+    allowed_options = {'time_column', 'signal_column', 'temperature_column', 'time_unit',
+                       'temperature_unit', 'delimiter', 'decimal', 'skiprows'}
+    for source_path, options in import_options_by_path.items():
+        unknown = set(options) - allowed_options
+        if unknown:
+            parser.error(f'Unknown import options for {source_path}: {sorted(unknown)}')
     # Validate key numeric settings early, before touching the input files.
     if not all(np.isfinite(value) for value in [*args.leading_edge, *args.redhead_region,
             args.prefactor, args.kinetic_initial_energy, args.kinetic_initial_prefactor, args.max_time_min,
@@ -137,6 +160,7 @@ def main(argv=None) -> int:
     if args.leading_edge[0] >= args.leading_edge[1] or args.redhead_region[0] >= args.redhead_region[1]:
         parser.error('analysis intervals must have lower bound < upper bound')
     effective_config = {
+        "config_version": CONFIG_VERSION,
         'leading_edge': list(args.leading_edge), 'redhead_region': list(args.redhead_region),
         'prefactor': args.prefactor, 'window': args.window, 'filter': args.filter,
         'max_time_min': args.max_time_min, 'kinetic_fit': args.kinetic_fit,
@@ -151,10 +175,6 @@ def main(argv=None) -> int:
         'decimal': args.decimal, 'skiprows': args.skiprows,
         'input_import_options_by_path': import_options_by_path,
     }
-    if args.save_config:
-        save_path = Path(args.save_config)
-        save_path.parent.mkdir(parents=True, exist_ok=True)
-        save_path.write_text(json.dumps(effective_config, indent=2) + '\n', encoding='utf-8')
     sources = [Path(item) for item in args.input]
     files = []
     missing_sources = []
@@ -174,11 +194,19 @@ def main(argv=None) -> int:
         parser.error(f'No CSV, TSV, or TXT files found at {", ".join(str(path) for path in sources)}')
     if len({file.stem.casefold() for file in files}) != len(files):
         parser.error('Input filenames must have distinct names (without extensions) within a batch to avoid output collisions.')
-    outdir = Path(args.output); outdir.mkdir(parents=True, exist_ok=True)
+    outdir = Path(args.output)
+    try:
+        reviewed = prepare_output(outdir)
+    except (OSError, ValueError, KeyError) as exc:
+        parser.error(f'Cannot start batch in {outdir}: {exc}')
+    outputs = []
+    if args.save_config:
+        save_path = Path(args.save_config)
+        save_path.parent.mkdir(parents=True, exist_ok=True)
+        save_path.write_text(json.dumps(effective_config, indent=2) + '\n', encoding='utf-8')
     results, failures, warning_rows, kinetic_rows = [], [], [], []
     input_manifest = []
     diagnostic_dir = outdir / 'diagnostics'
-    diagnostic_dir.mkdir(parents=True, exist_ok=True)
     import_options = {key: getattr(args, key) for key in
                       ('time_column', 'signal_column', 'temperature_column', 'time_unit', 'temperature_unit')}
     import_options.update(skiprows=args.skiprows,
@@ -190,15 +218,21 @@ def main(argv=None) -> int:
             per_file_options = import_options_by_path.get(str(file.resolve()), {})
             file_import_options = {**import_options, **per_file_options}
             print(f'[{file_index}/{len(files)}] Loading and analyzing {file.name}', flush=True)
-            input_manifest.append({'path': str(file.resolve()), 'name': file.name, 'size_bytes': file.stat().st_size, 'sha256': _sha256(file)})
-            result = analyze_file(file, leading_edge_c=tuple(args.leading_edge),
+            raw = file.read_bytes()
+            digest = hashlib.sha256(raw).hexdigest()
+            source = str(file.resolve())
+            input_manifest.append({'path': source, 'name': file.name,
+                                   'size_bytes': len(raw), 'sha256': digest})
+            if reviewed and reviewed.get(source) != digest:
+                raise ValueError("Input changed since review. Review the updated file again.")
+            spec = parse_spectrum(file, raw, **file_import_options)
+            del raw
+            result = analyze_spectrum(spec, leading_edge_c=tuple(args.leading_edge),
                 redhead_region_c=tuple(args.redhead_region), prefactor_s_inv=args.prefactor,
                 smoothing_window=args.window, smoothing_method=args.filter,
-                max_time_min=None if args.max_time_min < 0 else args.max_time_min,
-                import_options=file_import_options)
+                max_time_min=None if args.max_time_min < 0 else args.max_time_min)
             results.append(result)
-            spec = load_spectrum(file, **file_import_options)
-            report = dict(spec.import_report, source_sha256=_sha256(file))
+            report = spec.import_report
             (diagnostic_dir / f'{file.stem}_import.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
             if report['rejected_records'] or report['sorted_by_time'] or spec.points_temperature_corrected:
                 warning_rows.append({'file_name': file.name, 'warnings':
@@ -285,7 +319,11 @@ def main(argv=None) -> int:
             dax.plot(spec.temperature_clean_c, sig, linewidth=1.2, label='Smoothed signal')
             dax.axvspan(*tuple(args.leading_edge), alpha=0.12, label='Leading-edge interval')
             dax.axvspan(*tuple(args.redhead_region), alpha=0.10, label='Redhead search interval')
-            dax.axvline(result['second_peak_temperature_C'], linestyle='--', linewidth=1, label='Selected maximum')
+            if not result['redhead_error']:
+                dax.axvline(result['second_peak_temperature_C'], linestyle='--', linewidth=1,
+                            label='Selected maximum')
+            else:
+                dax.text(.02, .94, 'Redhead withheld. Check the ramp.', transform=dax.transAxes)
             dax.set(xlabel='Temperature (°C)', ylabel='Signal (a.u.)', title=f"{file.name}: signal and selected intervals")
             dax.legend(fontsize='small', loc='best')
             temp = spec.temperature_clean_c
@@ -306,8 +344,10 @@ def main(argv=None) -> int:
             if result['diagnostic_warnings']:
                 warning_rows.append({'file_name': file.name, 'warnings': result['diagnostic_warnings']})
             lead = f"{result['leading_edge_energy_eV']:.4f} eV" if pd.notna(result['leading_edge_energy_eV']) else 'not fitted'
+            estimate = ('withheld' if result['redhead_error'] else
+                        f"{result['redhead_energy_eV']:.4f} eV")
             print(f"OK  {file.name}: E_leading={lead}; "
-                  f"E_Redhead={result['redhead_energy_eV']:.4f} eV; beta={result['heating_rate_K_s']:.5g} K/s")
+                  f"E_Redhead={estimate}; beta={result['heating_rate_K_s']:.5g} K/s")
             if result['leading_edge_error']:
                 print(f"WARN {file.name}: leading-edge fit unavailable: {result['leading_edge_error']}", file=sys.stderr)
         except Exception as exc:
@@ -316,13 +356,16 @@ def main(argv=None) -> int:
     if results:
         df = pd.DataFrame(results)
         df.to_csv(outdir / 'all_desorption_parameters.csv', index=False)
+        outputs.append('all_desorption_parameters.csv')
         ax.set(xlabel='Temperature (°C)', ylabel='Signal (a.u.)', title='TPD/TDS spectra')
         ax.legend(loc='best', fontsize='small')
         fig.tight_layout(); fig.savefig(outdir / 'all_tds_spectra.png', dpi=160)
-        plt.close(fig)
+        outputs.append('all_tds_spectra.png')
+    plt.close(fig)
     if kinetic_rows:
         kinetic_df = pd.DataFrame(kinetic_rows)
         kinetic_df.to_csv(outdir / 'polanyi_wigner_fits.csv', index=False)
+        outputs.append('polanyi_wigner_fits.csv')
     else:
         kinetic_df = pd.DataFrame()
     if results:
@@ -331,14 +374,13 @@ def main(argv=None) -> int:
             # Keep the classical analysis as the primary row and append numerical-fit columns.
             summary = summary.merge(kinetic_df, on='file_name', how='left', suffixes=('', '_kinetic'))
         summary.to_csv(outdir / 'batch_summary.csv', index=False)
+        outputs.append('batch_summary.csv')
     if failures:
         pd.DataFrame(failures).to_csv(outdir / 'analysis_errors.csv', index=False)
-    elif (outdir / 'analysis_errors.csv').exists():
-        (outdir / 'analysis_errors.csv').unlink()
+        outputs.append('analysis_errors.csv')
     if warning_rows:
         pd.DataFrame(warning_rows).to_csv(outdir / 'analysis_warnings.csv', index=False)
-    elif (outdir / 'analysis_warnings.csv').exists():
-        (outdir / 'analysis_warnings.csv').unlink()
+        outputs.append('analysis_warnings.csv')
     manifest = {
         'project_format_version': 1,
         'software': 'tpd-spectra', 'software_version': __version__,
@@ -350,7 +392,7 @@ def main(argv=None) -> int:
         'inputs_processed': input_manifest,
         'successful_files': [r.get('file_name') for r in results],
         'failed_files': failures,
-        'outputs': sorted(p.name for p in outdir.iterdir() if p.is_file() and p.name != 'analysis_project.json'),
+        'outputs': sorted(outputs),
         'notes': [
             'Input SHA-256 hashes support provenance checks; they do not validate instrument calibration.',
             'Scientific validity depends on experiment-specific assumptions and manual review.',

@@ -195,6 +195,8 @@ class ImportPreviewDialog(tk.Toplevel):
         try:
             record["spec"] = load_spectrum(record["path"], **options)
             report = record["spec"].import_report
+            if report["source_sha256"] != preview.source_sha256:
+                raise ValueError("File changed since preview. Close and reopen the preview.")
             rejected = len(report["rejected_records"])
             record["status"] = "Ready" if rejected == 0 else "Ready with rejected rows"
             record["error"] = None
@@ -223,9 +225,14 @@ class ImportPreviewDialog(tk.Toplevel):
             return
         paths = [path for path, _ in ready]
         specs = {str(path.resolve()): spec for path, spec in ready}
-        self.on_import(paths, specs)
+        accepted = self.on_import(paths, specs)
         for index, record in enumerate(self.records):
             if record["path"] not in paths:
+                continue
+            if accepted is not None and record["path"] not in accepted:
+                record["spec"] = None
+                record["status"] = "Not imported"
+                self.file_table.set(str(index), "status", record["status"])
                 continue
             record["status"] = "Imported"
             record["spec"] = None
@@ -233,4 +240,4 @@ class ImportPreviewDialog(tk.Toplevel):
         if all(record["status"] == "Imported" for record in self.records):
             self.destroy()
         else:
-            self.message.set("Ready files were added. Correct the remaining rows, then import them or close this preview.")
+            self.message.set("Review remaining rows. For changed files, close and reopen the preview.")

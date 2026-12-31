@@ -28,6 +28,15 @@ def proposed_run_folder(parent):
     return parent / (datetime.now().strftime("run-%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:8])
 
 
+def verified_source_digest(path, spectrum):
+    """Reject stale previews before associating any arrays with a source."""
+    digest = spectrum.import_report.get("source_sha256")
+    if not digest or sha256(path) != digest:
+        raise ValueError(f"Source changed or could not be verified: {Path(path).name}. "
+                         "Reopen the import preview and check the file again.")
+    return digest
+
+
 @dataclass(frozen=True)
 class RunPlan:
     arguments: tuple[str, ...]
@@ -98,7 +107,8 @@ def execute(plan, messages, cancel, *, command_prefix=None):
         write_record(plan, "running")
         prefix = command_prefix or ([sys.executable, "--tpd-cli"] if getattr(sys, "frozen", False)
                                     else [sys.executable, "-u", "-m", "tpd_spectra"])
-        environment = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8")
+        environment = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8",
+                           TPD_REVIEWED_OUTPUT=str(plan.output))
         flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
         with (plan.output / "run.log").open("w", encoding="utf-8", buffering=1) as log:
             process = subprocess.Popen([*prefix, *plan.arguments], stdout=subprocess.PIPE,

@@ -6,7 +6,7 @@ import math
 from importlib.metadata import version
 import numpy as np
 from . import __version__
-from .analysis import leading_edge_fit, redhead_energy, smooth_signal
+from .analysis import check_redhead_ramp, leading_edge_fit, redhead_energy, smooth_signal
 from .kinetics import fit_polanyi_wigner
 
 
@@ -76,10 +76,14 @@ def calculate(dataset, snapshot, cancelled=lambda: False):
     elif method == 'Redhead':
         if len(t) < 3 or np.ptp(y) <= 0:
             raise ValueError('Select a varying peak with at least three points.')
+        check_redhead_ramp(dataset.spectrum, snapshot['region'], beta)
         peak = int(np.argmax(y))
-        energy = redhead_energy(float(t[peak]), float(settings['prefactor']), beta)
+        nu = float(settings['prefactor'])
+        energy = redhead_energy(float(t[peak]), nu, beta)
+        decade = redhead_energy(float(t[peak]), nu*10, beta) - energy
         values = {'energy_ev': energy, 'peak_temperature_c': float(t[peak]), 'beta_k_s': beta,
-                  'assumed_prefactor_s_inv': float(settings['prefactor']), 'energy_interval': None}
+                  'assumed_prefactor_s_inv': nu, 'energy_interval': None,
+                  'energy_change_per_decade_ev': decade}
         plots.update(x=t, observed=y, x_label='Temperature (°C)', y_label='Signal (instrument units)')
         warnings += ['Classical first-order Redhead approximation, constant assumed prefactor and linear heating ramp. No confidence interval is inferred.']
         if peak in (0, len(t)-1):

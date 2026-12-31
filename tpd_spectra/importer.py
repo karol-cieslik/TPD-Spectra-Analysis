@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+import hashlib
+from io import BytesIO
 import re
 import pandas as pd
 
@@ -32,6 +34,7 @@ class SpectrumFilePreview:
     suggested_columns: dict[str, str | None]
     suggested_units: dict[str, str | None]
     legacy_schema: bool
+    source_sha256: str
 
 
 def supported_spectrum_files(folder: str | Path) -> list[Path]:
@@ -62,19 +65,29 @@ def _layout_candidates():
     return list(dict.fromkeys(candidates))
 
 
-def _candidate_score(frame, rows):
+def numeric_channel(series, decimal):
+    """Preserve valid decimal-comma tokens in mixed numeric/text columns."""
+    if decimal == "," and not pd.api.types.is_numeric_dtype(series):
+        series = series.astype("string").str.replace(",", ".", regex=False)
+    return pd.to_numeric(series, errors="coerce").astype(float)
+
+
+def _candidate_score(frame, rows, decimal):
     columns = frame.columns
     recognized = sum(_matching_column(columns, aliases) is not None for aliases in
                      (TIME_COLUMNS, SIGNAL_COLUMNS, TEMPERATURE_COLUMNS))
-    # For unfamiliar vendor headers, prefer a plausible three-column numeric
-    # table with many records. This is only a preview suggestion; the user must
-    # map each channel before loading it.
-    numeric = 0.0
-    if len(columns) >= 3 and not recognized:
-        sample = frame.iloc[:20, :3]
-        numeric = sum(pd.to_numeric(sample[col], errors="coerce").notna().mean()
-                      for col in sample.columns)
-    return recognized, int(len(columns) >= 3), numeric, len(frame), -rows
+    # Resolve decimal ties by checking usable tokens even for known headers.
+    numeric = native_numeric = 0.0
+    if len(columns) >= 3 and columns.is_unique:
+        matched = [_matching_column(columns, aliases) for aliases in
+                   (TIME_COLUMNS, SIGNAL_COLUMNS, TEMPERATURE_COLUMNS)]
+        sample = frame.loc[:, matched] if all(matched) else frame.iloc[:, :3]
+        numeric = sum(numeric_channel(sample.iloc[:, i], decimal).notna().mean()
+                      for i in range(3))
+        # Break equal recovery scores in favour of the dialect that parsed
+        # these values directly, without fallback string conversion.
+        native_numeric = sum(pd.api.types.is_numeric_dtype(dtype) for dtype in sample.dtypes)
+    return recognized, int(len(columns) >= 3), numeric, native_numeric, len(frame), -rows
 
 
 def _suggest_units(time_column, temperature_column, *, legacy_schema=False):
@@ -111,16 +124,17 @@ def inspect_spectrum_file(path: str | Path) -> SpectrumFilePreview:
     path = Path(path)
     if not path.is_file():
         raise FileNotFoundError(path)
+    raw = path.read_bytes()
     candidates = []
     errors = []
     for rows, delimiter, decimal in _layout_candidates():
         try:
-            frame = pd.read_csv(path, skiprows=rows, sep=delimiter,
+            frame = pd.read_csv(BytesIO(raw), skiprows=rows, sep=delimiter,
                                 decimal=decimal, encoding="utf-8-sig")
             frame.columns = [str(column).strip() for column in frame.columns]
             if len(frame.columns) < 2 or frame.empty:
                 continue
-            candidates.append((_candidate_score(frame, rows), frame, rows, delimiter, decimal))
+            candidates.append((_candidate_score(frame, rows, decimal), frame, rows, delimiter, decimal))
         except (OSError, UnicodeError, ValueError, pd.errors.ParserError) as exc:
             errors.append(str(exc))
     if not candidates:
@@ -142,4 +156,5 @@ def inspect_spectrum_file(path: str | Path) -> SpectrumFilePreview:
         suggested_columns={"time": time_col, "signal": signal_col, "temperature": temp_col},
         suggested_units=_suggest_units(time_col, temp_col, legacy_schema=legacy),
         legacy_schema=legacy,
+        source_sha256=hashlib.sha256(raw).hexdigest(),
     )

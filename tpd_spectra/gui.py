@@ -18,13 +18,13 @@ from matplotlib.figure import Figure
 from matplotlib.widgets import SpanSelector
 
 from . import __version__
-from .analysis import load_spectrum, smooth_signal
+from .analysis import DEFAULT_REDHEAD_PREFACTOR, load_spectrum, smooth_signal
 from .gui_ranges import validate_temperature_window, window_from_drag
 from .identity import about_text, REPOSITORY, CONTACT_EMAIL
 from .feedback import DiagnosticLog
 from .feedback_gui import open_feedback
 from .gui_review import ReviewDialog, ResultsDialog, text_panel
-from .run_session import RunPlan, execute, sha256
+from .run_session import RunPlan, execute, verified_source_digest
 from .import_preview_gui import ImportPreviewDialog
 from .importer import supported_spectrum_files
 from .branding import (NAVY, TEAL, TEAL_ACTIVE, BACKGROUND, INK, MUTED,
@@ -222,7 +222,7 @@ class TpdSpectraApp:
         self.peak_low = tk.DoubleVar(value=230)
         self.peak_high = tk.DoubleVar(value=400)
         self.window = tk.IntVar(value=10)
-        self.prefactor = tk.StringVar(value="1e20")
+        self.prefactor = tk.StringVar(value=f"{DEFAULT_REDHEAD_PREFACTOR:g}")
         self.max_time = tk.StringVar(value="10")
         self.kinetic_energy = tk.StringVar(value="1.0")
         self.kinetic_prefactor = tk.StringVar(value="1e13")
@@ -698,14 +698,19 @@ class TpdSpectraApp:
     def _preview_import_paths(self, paths: list[Path]) -> None:
         ImportPreviewDialog(self, paths, self._load_previewed_spectra)
 
-    def _load_previewed_spectra(self, paths: list[Path], spectra: dict[str, object]) -> None:
+    def _load_previewed_spectra(self, paths: list[Path], spectra: dict[str, object]) -> set[Path]:
         self._load_paths(paths, preloaded=spectra)
+        return {path for path in paths
+                if self.spectra.get(str(path.resolve()), {}).get("spec") is spectra[str(path.resolve())]}
 
     def _choose_output(self) -> None:
         folder = filedialog.askdirectory(parent=self.root, title="Choose where analysis results will be saved",
                                          initialdir=str(Path(self.output_path.get()).expanduser().parent))
         if folder:
             self.output_path.set(folder)
+
+    def _register_source(self, path, spec):
+        return verified_source_digest(path, spec)
 
     def _load_paths(self, paths: list[Path], preloaded: dict[str, object] | None = None) -> None:
         added, errors = 0, []
@@ -715,7 +720,9 @@ class TpdSpectraApp:
                 continue
             try:
                 spec = (preloaded or {}).get(key) or load_spectrum(path)
-                self.spectra[key] = {"path": path.resolve(), "spec": spec, "visible": True, "included": True, "sha256": sha256(path)}
+                digest = self._register_source(Path(key), spec)
+                self.spectra[key] = {"path": Path(key), "spec": spec, "visible": True,
+                                     "included": True, "sha256": digest}
                 self.file_table.insert("", "end", iid=key, values=("✓", "✓", path.name, f"{spec.signal.size:,}"))
                 added += 1
             except Exception as exc:
@@ -896,6 +903,9 @@ class TpdSpectraApp:
             settings["output_path"] = str(Path(workspace.name) / "preview")
         args = build_cli_arguments(settings)
         plan = RunPlan.create(settings, args, preview=preview)
+        for path, digest in plan.inputs:
+            if self.spectra[path]["sha256"] != digest:
+                raise ValueError(f"Input changed since import: {Path(path).name}. Import it again.")
         self.active_plan = plan
         if not preview:
             self.output_path.set(str(plan.output.parent))

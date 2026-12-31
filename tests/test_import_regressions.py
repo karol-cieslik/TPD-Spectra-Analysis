@@ -110,7 +110,9 @@ def test_cleaner_interpolates_in_time_and_retains_irregular_ramp():
 
 
 def test_cleaner_invalid_bounds_and_insufficient_anchors():
-    np.testing.assert_allclose(clean_temperature([np.nan, 100, 101, 900]), [100, 100, 101, 101])
+    with pytest.raises(ValueError, match="endpoint"):
+        clean_temperature([np.nan, 100, 101, 900])
+    np.testing.assert_allclose(clean_temperature([100, 101, 900]), [100, 101, 900])
     with pytest.raises(ValueError, match="expected °C"):
         clean_temperature([900, 901, -300])
     with pytest.raises(ValueError, match="strictly increasing"):

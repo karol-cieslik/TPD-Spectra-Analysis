@@ -33,7 +33,7 @@ Source inspection identifies these priorities:
 - Results are principally external tables and images. The app needs a review workspace.
 - Import currently sorts times and removes duplicate timestamps. Users need to see and approve scientifically consequential data handling.
 - Numerical kinetics reconstructs a linear temperature coordinate from fitted heating rate and time. That transformation needs visibility and explicit validity checks.
-- A 1e20 s⁻¹ Redhead prefactor is the GUI default. Any default must be clearly identified as an assumption, with provenance or a user decision; it must never imply a universal value.
+- The default Redhead prefactor for new analyses is 1e13 s⁻¹. Earlier classic and batch builds used 1e20 s⁻¹. Any default must be clearly identified as an assumption, with provenance or a user decision; it must never imply a universal value.
 - Branding/version metadata still needs a consistent release strategy. An About section is missing.
 - Quick Start widget tests passed, but its desktop screenshot review was not completed because capture failed. Manual visual acceptance remains open.
 

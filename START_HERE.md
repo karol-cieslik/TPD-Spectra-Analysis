@@ -1,11 +1,11 @@
-# Welcome to TPD Spectra Studio 0.11.0b8
+# Welcome to TPD Spectra Studio 0.11.0b9
 
 **Informal research beta** by **Karol Cieślik**. Please try the synthetic
 example first; no experimental data is needed. Use a build whose exact main
 commit has a successful Windows desktop workflow. Experimental validation and
 testing on different Windows displays are still in progress.
 
-**[Download the Windows ZIP](https://github.com/karol-cieslik/TPD-Spectra-Analysis/releases/download/v0.11.0b8/tpd-spectra-windows-x64.zip)** from the [v0.11.0b8 Research Beta prerelease](https://github.com/karol-cieslik/TPD-Spectra-Analysis/releases/tag/v0.11.0b8).
+**[Download the Windows ZIP](https://github.com/karol-cieslik/TPD-Spectra-Analysis/releases/download/v0.11.0b9/tpd-spectra-windows-x64.zip)** from the [v0.11.0b9 Research Beta prerelease](https://github.com/karol-cieslik/TPD-Spectra-Analysis/releases/tag/v0.11.0b9).
 The package includes the merged two-peak improvements. Check `VERSION.json` for
 its source commit and `SHA256SUMS.txt` for package checksums. A separate checksum
 covers the downloaded ZIP. Broader visual/DPI and clean-machine testing remains

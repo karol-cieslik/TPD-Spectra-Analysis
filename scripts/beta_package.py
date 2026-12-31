@@ -18,7 +18,7 @@ FILES = (
     'docs/redesign/WORKFLOW_USER_GUIDE.md', 'docs/beta/QUICK_START.pdf',
     'docs/beta/SCIENTIFIC_HELP_TOPICS.json', 'docs/beta/WORKED_EXAMPLES.md',
     'docs/beta/WORKED_EXAMPLES.html', 'docs/beta/RELEASE_NOTES.md',
-    'docs/beta/FEEDBACK_FORM.md', 'docs/beta/TESTER_CHECKLIST.md',
+    'docs/beta/INSTRUMENT_DEMO.html', 'docs/beta/FEEDBACK_FORM.md', 'docs/beta/TESTER_CHECKLIST.md',
 )
 INTERNAL = (
     'docs/beta/REVIEW_STATUS.md', 'docs/beta/SHARE_WITH_COLLEAGUES.md',

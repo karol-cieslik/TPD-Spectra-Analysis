@@ -1,11 +1,17 @@
-# TPD Spectra Studio 0.11.0b8 — research beta notes
+# TPD Spectra Studio 0.11.0b9 — research beta notes
 
-Public download: [v0.11.0b8 — Research Beta](https://github.com/karol-cieslik/TPD-Spectra-Analysis/releases/tag/v0.11.0b8).
+Public download: [v0.11.0b9 — Research Beta](https://github.com/karol-cieslik/TPD-Spectra-Analysis/releases/tag/v0.11.0b9).
 Extract the complete Windows ZIP and retain its docs/examples. `VERSION.json`
 records the source commit; the ZIP checksum and packaged `SHA256SUMS.txt` support
-integrity checks. The package includes the fixes merged through PR #39. The previous
-v0.11.0b7 release predates PRs #38–39. This remains a
-research beta; scientific estimates are conditional on the chosen model.
+integrity checks. This research beta gives conditional estimates under the chosen model.
+
+## Changes in b9
+
+- Review earlier batch Redhead estimates. The default has changed from 10²⁰ to 10¹³ s⁻¹ to match the desktop workflow. Explicit settings still apply. The workflow report shows sensitivity per decade of prefactor.
+- Check time and temperature before estimating energy. Repeated readings, including rounded values, can prevent estimation. Inspect acquisition resolution before selecting another interval.
+- Preserve decimal commas and temperatures above 800 °C. Reject ambiguous column names, invalid temperature endpoints and changed input previews.
+- Reuse saved per-file import mappings. Separate batch output folders preserve previous results.
+- Open the [five-minute instrument demonstration](INSTRUMENT_DEMO.html) offline with the packaged examples.
 
 ## Changes in b8
 

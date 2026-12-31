@@ -13,7 +13,7 @@ jobs:
       TARGET: a7ac1af7bca4477003046b32034427dc0001f671
       BUILD: '52955721124'
       TAG: v0.11.0b9
-      ZIP: tpd-spectra-windows-x64.zip
+      ARCHIVE_NAME: tpd-spectra-windows-x64.zip
     steps:
       - name: Require successful Windows build of exact main commit
         env:
@@ -38,10 +38,10 @@ jobs:
           jq -e --arg sha "$TARGET" '.version=="0.11.0b9" and .commit==$sha' VERSION.json
           sha256sum --quiet --strict -c SHA256SUMS.txt
           cp SHA256SUMS.txt ..
-          zip -qr "../$ZIP" .
+          zip -qr "../$ARCHIVE_NAME" .
           cd ..
-          unzip -tq "$ZIP"
-          sha256sum "$ZIP" > "$ZIP.sha256"
+          unzip -tq "$ARCHIVE_NAME"
+          sha256sum "$ARCHIVE_NAME" > "$ARCHIVE_NAME.sha256"
           jq -n --arg sha "$TARGET" --argjson build "$BUILD" --argjson publisher "$GITHUB_RUN_ID" '{release_tag:"v0.11.0b9",version:"0.11.0b9",source_commit:$sha,windows_release_workflow_run:$build,publication_run:$publisher,package_checksum_file:"tpd-spectra-windows-x64.zip.sha256",internal_checksums:"SHA256SUMS.txt",research_beta:true}' > RELEASE-PROVENANCE.json
       - name: Create a new prerelease with verified assets
         env:
@@ -57,4 +57,4 @@ jobs:
 
           [Release notes](https://github.com/karol-cieslik/TPD-Spectra-Analysis/blob/v0.11.0b9/docs/beta/RELEASE_NOTES.md)
           END
-          gh release create "$TAG" "$ZIP" "$ZIP.sha256" SHA256SUMS.txt RELEASE-PROVENANCE.json --repo "$GITHUB_REPOSITORY" --target "$TARGET" --title "TPD Spectra Studio $TAG — Research Beta" --prerelease --latest=false --notes-file notes.md
+          gh release create "$TAG" "$ARCHIVE_NAME" "$ARCHIVE_NAME.sha256" SHA256SUMS.txt RELEASE-PROVENANCE.json --repo "$GITHUB_REPOSITORY" --target "$TARGET" --title "TPD Spectra Studio $TAG — Research Beta" --prerelease --latest=false --notes-file notes.md
